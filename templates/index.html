@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Site Coverage Simulation</title>
+  <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.7.1/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; }
+    .container { display: flex; }
+    .options-container { flex: 1; max-width: 300px; }
+    .result-container { flex: 2; display: flex; gap: 20px; }
+    .result-box {
+      display: none;
+      border: 1px solid #ccc;
+      background: #f9f9f9;
+      padding: 15px;
+      border-radius: 5px;
+      flex: 1;
+    }
+    .result-box h3 { margin-top: 0; }
+    .result-table { width: 100%; border-collapse: collapse; }
+    .result-table th,
+    .result-table td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+    .result-table th { background: #eee; }
+    #progressBar { display: none; margin-top: 10px; }
+    #progressValue { height: 20px; background: #2196F3; width: 0%; text-align: center; color: white; }
+    #map { width: 100%; height: 600px; margin-top: 20px; }
+  </style>
+</head>
+<body>
+  <h1>Site Coverage Simulation</h1>
+  <div class="container">
+    <div class="options-container">
+      <button type="button" onclick="location.href='/bulk'" style="margin-bottom:1em;">
+        📁 Bulk Upload CSV
+      </button>
+      <form id="simulationForm">
+        <label>Coordinates (lat,lon):</label><br>
+        <input id="coordinates" placeholder="-8.31,115.36" required style="width:100%;"/><br><br>
+        <label>New Infra:</label><br>
+        <input type="checkbox" name="new_infra" value="2023"/>2023<br>
+        <input type="checkbox" name="new_infra" value="2024"/>2024<br><br>
+        <label>Coverage Layers:</label><br>
+        <input type="checkbox" class="coverage-layer" value="Telkomsel"/>Telkomsel<br>
+        <input type="checkbox" class="coverage-layer" value="XL"/>XL<br>
+        <input type="checkbox" class="coverage-layer" value="IOH"/>IOH<br>
+        <input type="checkbox" class="coverage-layer" value="Smartfren"/>Smartfren<br><br>
+        <button type="submit">Run Simulation</button>
+      </form>
+      <div id="progressBar">
+        <div id="progressValue"></div>
+      </div>
+    </div>
+
+    <div class="result-container">
+      <div id="predictedBox" class="result-box">
+        <h3>Predicted New Site</h3>
+        <table class="result-table" id="predictedTable"></table>
+      </div>
+      <div id="existingBox" class="result-box">
+        <h3>Nearest Existing Site</h3>
+        <table class="result-table" id="existingTable"></table>
+      </div>
+      <div id="newInfraBox" class="result-box">
+        <h3>Nearest New Infra Site</h3>
+        <table class="result-table" id="newInfraTable"></table>
+      </div>
+    </div>
+  </div>
+
+  <div id="map"></div>
+
+<script>
+$(function(){
+  // Map init
+  const map = L.map('map').setView([-8.310732,115.360143],14);
+  const marker = L.marker([-8.310732,115.360143],{ draggable:true }).addTo(map);
+  const layers = {
+    grid: L.layerGroup(),
+    coverage: L.layerGroup(),
+    highlight: L.layerGroup()
+  };
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+  map.addLayer(layers.grid);
+  map.addLayer(layers.coverage);
+  map.addLayer(layers.highlight);
+
+  // Initial load
+  loadGrid(); loadCoverage();
+
+  // Events
+  map.on('moveend', ()=>{ loadGrid(); loadCoverage(); });
+  marker.on('dragend', ()=> updateCoords(marker.getLatLng()));
+  $('#coordinates').on('change', ()=>{
+    const [lat,lon] = $('#coordinates').val().split(',').map(Number);
+    if(!isNaN(lat)&&!isNaN(lon)){
+      marker.setLatLng([lat,lon]); map.setView([lat,lon]);
+    }
+  });
+  $('.coverage-layer').on('change', loadCoverage);
+
+  // Simulation form
+  $('#simulationForm').submit(e=>{
+    e.preventDefault(); showProgress();
+    const [lat,lon] = $('#coordinates').val().split(',').map(Number);
+    const infra = $("input[name='new_infra']:checked").map((_,c)=>c.value).get();
+    marker.setLatLng([lat,lon]);
+    $.ajax({
+      url:'/simulate', method:'POST', contentType:'application/json',
+      data: JSON.stringify({lat,lon,new_infra:infra}),
+      success: resp=>{ hideProgress(); displayResults(resp); },
+      error: ()=>{ hideProgress(); alert('Simulation failed'); }
+    });
+  });
+
+  function showProgress(){
+    $('#progressBar').show(); $('#progressValue').css('width','0%').text('0%');
+    let p=0; window._progIv = setInterval(()=>{
+      p=Math.min(p+10,100);
+      $('#progressValue').css('width',p+'%').text(p+'%');
+      if(p>=100) clearInterval(window._progIv);
+    },200);
+  }
+  function hideProgress(){ clearInterval(window._progIv); $('#progressBar').hide(); }
+
+  function updateCoords({lat,lng}){ $('#coordinates').val(lat.toFixed(6)+','+lng.toFixed(6)); }
+
+  function loadGrid(){
+    const b=map.getBounds(), box=[b.getSouthWest().lng,b.getSouthWest().lat,b.getNorthEast().lng,b.getNorthEast().lat].join(',');
+    $.getJSON(`/get_grid_by_bbox?bbox=${box}`,data=>{
+      layers.grid.clearLayers();
+      L.geoJSON(data,{ style:{color:'#999',weight:1,fillOpacity:0.3} }).addTo(layers.grid);
+    });
+  }
+
+  function loadCoverage(){
+    const b=map.getBounds(), box=[b.getSouthWest().lng,b.getSouthWest().lat,b.getNorthEast().lng,b.getNorthEast().lat].join(',');
+    layers.coverage.clearLayers();
+    $('.coverage-layer:checked').each(function(){
+      const op=$(this).val(), cols={Telkomsel:'red',XL:'blue',IOH:'yellow',Smartfren:'orange'};
+      $.getJSON(`/get_sites_by_bbox?bbox=${box}&operator=${op}`,data=>{
+        L.geoJSON(data,{ pointToLayer:(f,latlng)=>L.circle(latlng,{ radius:2000,color:cols[op],fillColor:cols[op],fillOpacity:0.25 }) }).addTo(layers.coverage);
+      });
+    });
+  }
+
+  function displayResults(r) {
+    // Predicted New Site
+    $('#predictedBox').show().find('table').html(`
+      <tr><th>Telkomsel Population</th><td>${r.telkomselPopulation}</td></tr>
+      <tr><th>Competitor Population</th><td>${r.competitorPopulation}</td></tr>
+      <tr><th>No Coverage Population</th><td>${r.noCoveragePopulation}</td></tr>
+      <tr><th>Predicted Subscribers</th><td>${Math.round(r.predictedSubscribers).toLocaleString()}</td></tr>
+      <tr><th>Predicted ARPU</th><td>${Math.floor(r.newInfraARPU).toLocaleString()}</td></tr>
+      <tr><th>Predicted Revenue</th><td>${Math.round(r.predictedRevenue).toLocaleString()}</td></tr>
+    `);
+
+    // Nearest Existing Site
+    let exARPU = parseFloat(String(r.existingARPU).replace(',', '.')) || 0;
+    let exPGB  = parseFloat(String(r.existingPGB).replace(/,/g, '')) || 0;
+    let exRev  = Math.round(exPGB * exARPU);
+    $('#existingBox').show().find('table').html(`
+      <tr><th>Site Name</th><td>${r.existingSiteId}</td></tr>
+      <tr><th>Distance</th><td>${r.existingDistance_km.toFixed(2)} km</td></tr>
+      <tr><th>Site PGB</th><td>${exPGB.toLocaleString()}</td></tr>
+      <tr><th>Site ARPU</th><td>${Math.floor(exARPU).toLocaleString()}</td></tr>
+      <tr><th>Site Revenue</th><td>${exRev.toLocaleString()}</td></tr>
+      <tr><th>FB Share</th><td>${r.existingFbShare}%</td></tr>
+    `);
+
+    // Nearest New Infra Site (or fallback)
+    let niARPU = parseFloat(String(r.rawNewInfraARPU)) || 0;
+	let niRev  = parseFloat(String(r.rawNewInfraRevenue)) || 0;
+	let niPGB  = parseFloat(String(r.newInfraPGB).replace(/,/g, '')) || 0;
+    $('#newInfraBox').show().find('table').html(`
+      <tr><th>Site Name</th><td>${r.newInfraSiteId}</td></tr>
+      <tr><th>Distance</th><td>${r.newInfraDistance_km.toFixed(2)} km</td></tr>
+      <tr><th>Site PGB</th><td>${niPGB.toLocaleString()}</td></tr>
+	  <tr><th>Site ARPU</th><td>${niARPU.toLocaleString()}</td></tr>
+	  <tr><th>Site Revenue</th><td>${niRev.toLocaleString()}</td></tr>
+      <tr><th>FB Share</th><td>${r.newInfraFbShare}%</td></tr>
+    `);
+
+    // highlight circle
+    layers.highlight.clearLayers();
+    L.circle(marker.getLatLng(),{radius:2000,color:'green',fillOpacity:0.3})
+      .addTo(layers.highlight);
+  }
+});
+</script>
+</body>
+</html>

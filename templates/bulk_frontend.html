@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Bulk Upload & Predict</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; }
+    fieldset { border: 1px solid #ccc; padding: 10px; }
+    legend { font-weight: bold; }
+    label { margin-right: 10px; }
+    #loadingOverlay {
+      position: fixed; top:0; left:0; right:0; bottom:0;
+      background: rgba(255,255,255,0.9);
+      display: none;               /* hidden by default */
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      z-index: 1000;
+    }
+    .loading-bar {
+      position: relative;
+      width: 60%; height: 12px;
+      background: #eee;
+      border-radius: 6px;
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+    .loading-bar .progress {
+      position: absolute;
+      left: -40%; width: 40%; height: 100%;
+      background: #1d70b8;
+      animation: slide 1s linear infinite;
+    }
+    @keyframes slide {
+      from { left: -40%; } to { left: 100%; }
+    }
+    #loadingEst { font-size: 1.1em; color: #333; }
+  </style>
+</head>
+<body>
+  <button onclick="location.href='/'">← Back to Map</button>
+  <h1>Bulk Upload & Predict</h1>
+
+  <form
+    id="bulkForm"
+    action="/bulk_upload"
+    method="post"
+    enctype="multipart/form-data"
+  >
+    <fieldset>
+      <legend>Select New-Infra Years</legend>
+      <!-- always include existing -->
+      <input type="checkbox" name="infra" value="existing" checked hidden>
+      <label><input type="checkbox" name="infra" value="2023"> 2023</label>
+      <label><input type="checkbox" name="infra" value="2024"> 2024</label>
+    </fieldset>
+    <br>
+    <label>
+      Choose CSV file:
+      <input type="file" id="input_csv" name="input_csv" accept=".csv" required>
+    </label>
+    <br><br>
+    <button type="submit">Upload &amp; Process</button>
+  </form>
+
+  <!-- full-screen loading overlay with indeterminate bar -->
+  <div id="loadingOverlay">
+    <div class="loading-bar"><div class="progress"></div></div>
+    <div id="loadingEst">Waiting…</div>
+  </div>
+
+  <script>
+    const form       = document.getElementById('bulkForm');
+    const overlay    = document.getElementById('loadingOverlay');
+    const progressEl = document.querySelector('.loading-bar .progress');
+    const statusEl   = document.getElementById('loadingEst');
+
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+
+      // Show overlay
+      overlay.style.display = 'flex';
+      statusEl.textContent  = 'Uploading file…';
+
+      // Upload CSV
+      const fd = new FormData(form);
+      let resp;
+      try {
+        resp = await fetch(form.action, {
+          method: form.method,
+          body: fd
+        });
+      } catch (err) {
+        alert('Upload failed: ' + err);
+        overlay.style.display = 'none';
+        return;
+      }
+      if (!resp.ok) {
+        alert('Upload failed: ' + resp.statusText);
+        overlay.style.display = 'none';
+        return;
+      }
+
+      // Got job_id + total_rows
+      const { job_id, total_rows } = await resp.json();
+
+      // Set up SSE
+      statusEl.textContent = `0 / ${total_rows} rows…`;
+
+      // IMPORTANT: declare startTime before adding the listener
+      let startTime = Date.now();
+
+      const es = new EventSource(`/bulk_stream?job=${job_id}`);
+
+      es.addEventListener('progress', e => {
+        const done = Number(e.data);
+        const pct  = (done / total_rows) * 100;
+        progressEl.style.width = pct + '%';
+
+        // dynamic ETA
+        const elapsed = (Date.now() - startTime) / 1000;  // seconds
+        const rate    = elapsed / done;                  // sec/row
+        const rem     = Math.round((total_rows - done) * rate);
+        statusEl.textContent = `${done} / ${total_rows} rows · ~${rem}s remaining`;
+      });
+
+      es.addEventListener('done', () => {
+        es.close();
+        statusEl.textContent = 'Finalizing & downloading…';
+        // Trigger CSV download
+        window.location = `/bulk_download?job=${job_id}`;
+        overlay.style.display = 'none';
+      });
+
+      // reset timer when SSE connection actually opens
+      es.onopen = () => { startTime = Date.now(); };
+    });
+  </script>
+</body>
+</html>
